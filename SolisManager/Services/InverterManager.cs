@@ -1226,7 +1226,8 @@ public class InverterManager : IInverterManagerService, IInverterRefreshService
                     var prevTwoSlots = slots.GetPreviousNItems(prepSlots,
                         x => x.VPPOverride != null && x.VPPOverride.Type == AutoOverrideType.AxleEvent);
 
-                    if (config.AxlePrechargeBoostOnly && prevSlotAction == SlotAction.Charge)
+                    // Don't boost if the previous slot is already charge slot
+                    if (config.AxlePrechargeBoostOnly && prevSlotAction != SlotAction.Charge)
                         prevSlotAction = SlotAction.ChargeIfLowBattery;
                     
                     foreach (var slot in prevTwoSlots)
