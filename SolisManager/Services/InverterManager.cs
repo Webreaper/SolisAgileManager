@@ -1263,66 +1263,76 @@ public class InverterManager : IInverterManagerService, IInverterRefreshService
         {
             logger.LogInformation("Checking for IOG Smart Charge slots....");
 
-            // First, clear any existing IOG Auto Overrides. We recalculate them every time.
-            foreach (var slot in slots.Where(x => x.AutoOverride?.Type == AutoOverrideType.IOGSmartCharge))
-                slot.AutoOverride = null;
-            
             try
             {
-                var dispatches = await octopusAPI.GetIOGSmartChargeTimes(config.OctopusAPIKey, config.OctopusAccountNumber);
-                if (dispatches != null && dispatches.Any())
+                var dispatches =
+                    await octopusAPI.GetIOGSmartChargeTimes(config.OctopusAPIKey, config.OctopusAccountNumber);
+
+                // If the collection is non-null, then the call succeeded. 
+                if (dispatches != null)
                 {
-                    var iogChargeSlots = new Dictionary<DateTime, PricePlanSlot>();
-                    // Get the lowest rate in the upcoming tariff slots
-                    var lowestRate = slots.Min(x => x.value_inc_vat);
-                    
-                    foreach (var dispatch in dispatches)
+                    // Clear any existing IOG Auto Overrides. We recalculate them every time.
+                    foreach (var slot in slots.Where(x => x.AutoOverride?.Type == AutoOverrideType.IOGSmartCharge))
+                        slot.AutoOverride = null;
+                
+                    // If we got any slots, process them.
+                    if (dispatches.Any())
                     {
-                        if (!config.IntelligentGoUseFullSlots && dispatch.end <= DateTime.UtcNow)
+                        var iogChargeSlots = new Dictionary<DateTime, PricePlanSlot>();
+                        // Get the lowest rate in the upcoming tariff slots
+                        var lowestRate = slots.Min(x => x.value_inc_vat);
+
+                        foreach (var dispatch in dispatches)
                         {
-                            logger.LogInformation("Unexpected past dispatch - ignoring... ({S} - {E}", dispatch.start,
-                                dispatch.end);
-                            continue;
+                            if (!config.IntelligentGoUseFullSlots && dispatch.end <= DateTime.UtcNow)
+                            {
+                                logger.LogInformation("Unexpected past dispatch - ignoring... ({S} - {E}", dispatch.start,
+                                    dispatch.end);
+                                continue;
+                            }
+
+                            foreach (var slot in slots)
+                            {
+                                if (slot.valid_from < dispatch.end && slot.valid_to > dispatch.start)
+                                {
+                                    if (slot.value_inc_vat == lowestRate)
+                                    {
+                                        logger.LogInformation("Ignored IOG dispatch during cheapest price slot ({T}, {P}p)",
+                                            slot.valid_from, slot.value_inc_vat);
+                                        continue;
+                                    }
+
+                                    iogChargeSlots.TryAdd(slot.valid_from, slot);
+                                }
+                            }
                         }
 
-                        foreach (var slot in slots)
+                        if (iogChargeSlots.Any())
                         {
-                            if (slot.valid_from < dispatch.end && slot.valid_to > dispatch.start)
-                            {
-                                if (slot.value_inc_vat == lowestRate)
-                                {
-                                    logger.LogInformation("Ignored IOG dispatch during cheapest price slot ({T}, {P}p)", slot.valid_from, slot.value_inc_vat);
-                                    continue;
-                                }
+                            // The smart charge price should be the same as the lowest price in the tariff data.
+                            var iogPrice = slots.Min(x => x.value_inc_vat);
 
-                                iogChargeSlots.TryAdd(slot.valid_from, slot);
+                            logger.LogInformation("Applying charge action to {N} slots for IOG Smart-Charge",
+                                iogChargeSlots.Count);
+
+                            foreach (var slot in iogChargeSlots.Values)
+                            {
+                                slot.AutoOverride = new SlotOverride
+                                {
+                                    Action = SlotAction.Charge,
+                                    Explanation = "IOG Smart-Charge active",
+                                    Type = AutoOverrideType.IOGSmartCharge,
+                                    OverrideAmps = config.IntelligentGoAmps,
+                                    OverridePrice = iogPrice
+                                };
                             }
                         }
                     }
-                    
-                    if (iogChargeSlots.Any())
-                    {
-                        // The smart charge price should be the same as the lowest price in the tariff data.
-                        var iogPrice = slots.Min(x => x.value_inc_vat);
-
-                        logger.LogInformation("Applying charge action to {N} slots for IOG Smart-Charge",
-                            iogChargeSlots.Count);
-
-                        foreach (var slot in iogChargeSlots.Values)
-                        {
-                            slot.AutoOverride = new SlotOverride
-                            {
-                                Action = SlotAction.Charge,
-                                Explanation = "IOG Smart-Charge active",
-                                Type = AutoOverrideType.IOGSmartCharge,
-                                OverrideAmps = config.IntelligentGoAmps,
-                                OverridePrice = iogPrice
-                            };
-                        }
-                    }
+                    else
+                        logger.LogInformation("No IOG charge slots returned from Octopus");
                 }
                 else 
-                    logger.LogInformation("No IOG charge slots returned from Octopus");
+                    logger.LogWarning("IOG Dispatch check failed - leaving existing slots unchanged");
             }
             catch (Exception ex)
             {

@@ -626,6 +626,10 @@ public class OctopusAPI(IMemoryCache memoryCache, ILogger<OctopusAPI> logger, IU
                           """;
         var response = await CallGraphQL<KrakenFlexDispatchResponse>(apiKey, krakenQuery, new { deviceId = device.id }, true);
 
+        // If we get an error return null, rather than an empty collection
+        if (response == null)
+            return null;
+        
         if (response?.data?.flexPlannedDispatches != null && response.data.flexPlannedDispatches.Length != 0)
         {
             // Pick out the ones with smart-charge, they're the ones we care about
