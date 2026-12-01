@@ -4,7 +4,7 @@
     <CentralPackageTransitivePinningEnabled>false</CentralPackageTransitivePinningEnabled>
   </PropertyGroup>
   <ItemGroup>
-    <PackageVersion Include="Blazor-ApexCharts" Version="6.1.0" />
+    <PackageVersion Include="Blazor-ApexCharts" Version="8.0.0" />
     <PackageVersion Include="Blazor.Storage" Version="5.0.0" />
     <PackageVersion Include="Coravel" Version="6.0.2" />
     <PackageVersion Include="Flurl" Version="4.0.0" />

@@ -1642,6 +1642,17 @@ public class InverterManager : IInverterManagerService, IInverterRefreshService
 
         return result;
     }
+
+    // Calculate 9am on the 1st day of the next month.
+    private DateTime GetStartOfNextMonth(int year, int month)
+    {
+        if (month == 12)
+        {
+            year++;
+            month = 0;
+        }
+        return new DateTime(year, month + 1, 1, 09, 00, 00, DateTimeKind.Local);
+    }
     
     private async Task EnrichDataWithVPPEarnings(IEnumerable<OctopusConsumption> consumptionData, CancellationToken token)
     {
@@ -1665,12 +1676,14 @@ public class InverterManager : IInverterManagerService, IInverterRefreshService
         logger.LogInformation("Enriched {N} consumption items of {N2} with VPP earnings", enriched, thirtyMinVPPEarnings.Count);
 
         // Now, find all the months where the minimum topup threshold wasn't reached, and calculate the shortfall
-        var topups = axleEarnings.events
+        var topupGroups = axleEarnings.events
             .GroupBy(x => (x.Start.Date.Year, x.Start.Date.Month))
-            .Select(x => new
+            .ToList();
+
+        var topups = topupGroups.Select(x => new
             {
                 // Add the top-up at 9am on the 1st of the following month
-                TopUpTime = new DateTime(x.Key.Year, x.Key.Month + 1, 1, 09, 00, 00, DateTimeKind.Local),
+                TopUpTime = GetStartOfNextMonth(x.Key.Year, x.Key.Month),
                 Shortfall = minTopupThreshold - x.Sum(m => m.Earnings)
             })
             .Where(x => x.Shortfall > 0 && x.TopUpTime < DateTime.Now)
