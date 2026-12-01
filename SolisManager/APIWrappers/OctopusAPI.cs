@@ -1268,7 +1268,7 @@ private enum MeterType
         var missing = new List<ConsumptionRecord>();
         foreach (var record in sorted.Skip(1).ToList())
         {
-            while(prev.interval_end != record.interval_start)
+            while(prev != null && prev.interval_end != record.interval_start)
             {
                 var toAdd = new ConsumptionRecord
                 { 

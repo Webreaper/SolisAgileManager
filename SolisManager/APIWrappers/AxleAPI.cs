@@ -76,14 +76,14 @@ public class AxleApi(SolisManagerConfig config, IUserAgentProvider userAgentProv
 
             AxleEvent axleEvent;
             
-            if (config.Simulate)
-            {
-                 axleEvent = GetDummyAxleEvent();
-            }
-            else
-            {
+            //if (config.Simulate)
+            //{
+            //     axleEvent = GetDummyAxleEvent();
+            //}
+            //else
+            //{
                 axleEvent =await url.GetJsonAsync<AxleEvent>();
-            }
+            //}
 
             axleEvents.Clear();
             
