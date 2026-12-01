@@ -1212,7 +1212,7 @@ public class InverterManager : IInverterManagerService, IInverterRefreshService
                             Type = AutoOverrideType.AxleEvent,
                             Notify = !notifiedSlots.Contains(pair.slot.valid_from)
                         };
-                        prevSlotAction = SlotAction.Charge;
+                        prevSlotAction = SlotAction.Discharge;
                     }
 
                     firstNotification = false;
@@ -1226,12 +1226,25 @@ public class InverterManager : IInverterManagerService, IInverterRefreshService
                     var prevTwoSlots = slots.GetPreviousNItems(prepSlots,
                         x => x.VPPOverride != null && x.VPPOverride.Type == AutoOverrideType.AxleEvent);
 
-                    // Don't boost if the previous slot is already charge slot
-                    if (config.AxlePrechargeBoostOnly && prevSlotAction != SlotAction.Charge)
-                        prevSlotAction = SlotAction.ChargeIfLowBattery;
-                    
+                    // For the two slots before, apply the right behaviour. 
                     foreach (var slot in prevTwoSlots)
                     {
+                        if (prevSlotAction == SlotAction.Charge && slot.ActionToExecute.action == SlotAction.Charge)
+                            continue;
+
+                        if (prevSlotAction == SlotAction.Discharge && slot.ActionToExecute.action == SlotAction.Discharge)
+                            continue;
+                        
+                        // Don't boost if the previous slot is already charge slot
+                        if (slot.ActionToExecute.action != SlotAction.Charge &&
+                            prevSlotAction == SlotAction.Charge && 
+                            config.AxlePrechargeBoostOnly)
+                        {
+                            // The previous slot was not a 'charge' slot, and we've got
+                            // 'Precharge Boost' enabled, so change the action to 'Boost'
+                            prevSlotAction = SlotAction.ChargeIfLowBattery;
+                        }
+                    
                         slot.VPPOverride = new SlotOverride
                         {
                             Action = prevSlotAction,
