@@ -1123,11 +1123,12 @@ private enum MeterType
         tasks.AddRange(task);
 
         ConcurrentBag<IEnumerable<ConsumptionRecord>> results = new();
-        await Parallel.ForEachAsync(tasks, new ParallelOptions { MaxDegreeOfParallelism = 5 }, 
+        await Parallel.ForEachAsync(tasks, new ParallelOptions { MaxDegreeOfParallelism = 2 }, 
                 async (t, _) =>
-        {
-             results.Add(await t);
-        });
+                {
+                    var records = await t;
+                    results.Add(records);
+                });
 
         var allConsumption = results.SelectMany(x => x).ToList();
 
