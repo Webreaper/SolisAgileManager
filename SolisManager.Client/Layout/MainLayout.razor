@@ -1,7 +1,7 @@
 ﻿@inherits LayoutComponentBase
 @inject ILocalStorageService localStorage
 
-<MudThemeProvider @ref="@_mudThemeProvider" @bind-IsDarkMode="@DarkMode" />
+<MudThemeProvider @ref="@_mudThemeProvider" @bind-IsDarkMode="@DarkMode" Theme="_theme"/>
 <MudPopoverProvider />
 <MudDialogProvider />
 <MudSnackbarProvider/>
@@ -45,6 +45,23 @@
     private bool DarkMode = true;
     private bool loading = true;
     private MudThemeProvider? _mudThemeProvider;
+    private MudTheme? _theme;
+
+    protected override void OnInitialized()
+    {
+        _theme = new MudTheme()
+        {
+            Typography = new Typography()
+            {
+                Default = new DefaultTypography()
+                {
+                    FontFamily = ["Inter", "Helvetica", "Arial", "sans-serif"]
+                }
+            }
+        };
+        
+        base.OnInitialized();
+    }
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
