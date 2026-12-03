@@ -45,8 +45,65 @@ public class OctopusAPI(IMemoryCache memoryCache, ILogger<OctopusAPI> logger, IU
             .SetSize(1)
             .SetAbsoluteExpiration(TimeSpan.FromHours(12));
 
-    private const string baseUrl = "https://api.oegb-kraken.energy";
+    private const string OctopusApiHostLegacy = "api.octopus.energy";
+    private const string OctopusApiHost = "api.oegb-kraken.energy";
+    private const string OctopusBaseUrl = $"https://{OctopusApiHost}";
     
+     /// <summary>
+    /// Validates an absolute Octopus API URL before it is used with credentials attached, and
+    /// rewrites the legacy host to the current one.
+    /// </summary>
+    /// <remarks>
+    /// Pagination `next` links and product `links[].href` values arrive from the API as full
+    /// URLs and were previously followed verbatim. That means whatever host those fields name
+    /// receives the request, and for consumption calls also the Kraken bearer token. This
+    /// method is the single choke point: HTTPS only, one of the two known hosts after the
+    /// legacy rewrite, no userinfo, no non-default port, and the path and query preserved
+    /// exactly. Anything else returns null so the caller stops rather than sending a token
+    /// somewhere unexpected.
+    /// </remarks>
+    private static string? NormaliseOctopusUrl(string? url)
+    {
+        if (string.IsNullOrWhiteSpace(url))
+            return null;
+
+        if (!Uri.TryCreate(url.Trim(), UriKind.Absolute, out var uri))
+            return null;
+
+        // HTTPS only. A downgrade to http would expose the bearer token in transit, and there
+        // is no legitimate plaintext Octopus endpoint.
+        if (!string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
+            return null;
+
+        // No credentials in the URL: we authenticate with a header, and userinfo in a link is
+        // either a mistake or an attempt to smuggle something.
+        if (!string.IsNullOrEmpty(uri.UserInfo))
+            return null;
+
+        // A non-default port is not something the Octopus API uses, and it is a cheap way to
+        // make a hostile link look like the real host at a glance.
+        if (!uri.IsDefaultPort)
+            return null;
+
+        var host = uri.Host;
+        if (!string.Equals(host, OctopusApiHost, StringComparison.OrdinalIgnoreCase))
+        {
+            if (!string.Equals(host, OctopusApiHostLegacy, StringComparison.OrdinalIgnoreCase))
+                return null;
+
+            // Legacy host: rebuild on the current host, keeping the rest of the request intact.
+            var builder = new UriBuilder(uri)
+            {
+                Host = OctopusApiHost,
+                Port = -1,
+                Scheme = Uri.UriSchemeHttps
+            };
+            return builder.Uri.AbsoluteUri;
+        }
+
+        return uri.AbsoluteUri;
+    }
+     
     private IEnumerable<DateTime> GetIndividualMonths(DateTime startDate, DateTime endDate)
     {
         var result = new List<DateTime>();
@@ -310,9 +367,18 @@ public class OctopusAPI(IMemoryCache memoryCache, ILogger<OctopusAPI> logger, IU
     private async Task<List<OctopusRate>> GetPagedTariffPrices(string tariffLink, DateTime start, DateTime end, CancellationToken token)
     {
         var pageSize = 200;
+
+        var safeLink = NormaliseOctopusUrl(tariffLink);
+        
+        if (safeLink == null)
+        {
+            logger.LogWarning("Ignoring tariff link with an unexpected host, scheme or port");
+            return [];
+        }
+        
         var rates = new List<OctopusRate>();
 
-        var url = tariffLink
+        var url = safeLink
             .WithHeader("User-Agent", userAgentProvider.UserAgent)
             .SetQueryParams(new
             {
@@ -330,7 +396,15 @@ public class OctopusAPI(IMemoryCache memoryCache, ILogger<OctopusAPI> logger, IU
             // Paginate
             while (!string.IsNullOrEmpty(prices?.next))
             {
-                prices = await prices.next
+                var nextUrl =  NormaliseOctopusUrl(prices.next);
+                
+                if (nextUrl == null)
+                {
+                    logger.LogWarning("Stopping tariff pagination: next link has an unexpected host, scheme or port");
+                    break;
+                }
+                
+                prices = await nextUrl
                     .WithHeader("User-Agent", userAgentProvider.UserAgent)
                     .GetJsonAsync<OctopusPrices?>(cancellationToken: token);
 
@@ -448,7 +522,7 @@ public class OctopusAPI(IMemoryCache memoryCache, ILogger<OctopusAPI> logger, IU
             var variables = new { api = apiKey };
             var payload = new { query = krakenQuery, variables = variables };
 
-            var response = await baseUrl
+            var response = await OctopusBaseUrl
                 .WithHeader("User-Agent", userAgentProvider.UserAgent)
                 .AppendPathSegment("/v1/graphql/")
                 .PostJsonAsync(payload)
@@ -479,7 +553,7 @@ public class OctopusAPI(IMemoryCache memoryCache, ILogger<OctopusAPI> logger, IU
 
         try
         {
-            var responseStr = await baseUrl
+            var responseStr = await OctopusBaseUrl
                 .WithHeader("User-Agent", userAgentProvider.UserAgent)
                 .WithOctopusAuth(token)
                 .AppendPathSegment("/v1/graphql/")
@@ -688,7 +762,7 @@ public class OctopusAPI(IMemoryCache memoryCache, ILogger<OctopusAPI> logger, IU
 
         try
         {
-            var response = await baseUrl
+            var response = await OctopusBaseUrl
                 .WithHeader("User-Agent", userAgentProvider.UserAgent)
                 .WithOctopusAuth(token)
                 .AppendPathSegment($"/v1/accounts/{accountNumber}/")
@@ -806,7 +880,7 @@ private enum MeterType
         
         try
         {
-            var response = await baseUrl
+            var response = await OctopusBaseUrl
                 .WithHeader("User-Agent", userAgentProvider.UserAgent)
                 .AppendPathSegment($"/v1/products/{code}")
                 .GetStringAsync();
@@ -868,7 +942,7 @@ private enum MeterType
         
         try
         {
-            var response = await baseUrl
+            var response = await OctopusBaseUrl
                 .WithHeader("User-Agent", userAgentProvider.UserAgent)
                 .AppendPathSegment($"/v1/products/")
                 .GetStringAsync();
@@ -1178,7 +1252,7 @@ private enum MeterType
             logger.LogInformation("  Requesting consumption data for {T} meter S/N {M}", isExport ? "export" : "import", serial);
             try
             {
-                var url = baseUrl
+                var url = OctopusBaseUrl
                     .WithOctopusAuth(authToken)
                     .WithHeader("User-Agent", userAgentProvider.UserAgent)
                     .AppendPathSegment("/v1/electricity-meter-points")
@@ -1203,7 +1277,15 @@ private enum MeterType
                     // Paginate
                     while (!string.IsNullOrEmpty(result?.next))
                     {
-                        result = await result.next
+                        var nextUrl = NormaliseOctopusUrl(result?.next);
+                        
+                        if (nextUrl == null)
+                        {
+                            logger.LogWarning("Stopping consumption pagination: next link has an unexpected host, scheme or port");
+                            break;
+                        }
+                        
+                        result = await nextUrl
                             .WithOctopusAuth(authToken)
                             .WithHeader("User-Agent", userAgentProvider.UserAgent)
                             .GetJsonAsync<Consumption?>(cancellationToken: token);
