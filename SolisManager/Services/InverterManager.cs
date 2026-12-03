@@ -1736,6 +1736,7 @@ public class InverterManager : IInverterManagerService, IInverterRefreshService
                 AverageImportPrice = WeightedAverage(x, x => x.ImportConsumption, x => x.ImportCost),
                 AverageExportPrice = WeightedAverage(x, x => x.ExportConsumption, x => x.ExportProfit),
                 AverageStandingCharge = x.Average(x => x.DailyStandingCharge ?? 0),
+                TotalStandingCharge = x.Sum(x => x.DailyStandingCharge / 100M / 48 ?? 0),
                 TotalVPPEarnings = x.Sum(x => x.VPPEarnings ?? 0),
             })
             .OrderByDescending(x => x.StartTime)

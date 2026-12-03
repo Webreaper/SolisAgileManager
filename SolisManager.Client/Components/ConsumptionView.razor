@@ -1,4 +1,5 @@
 @inject IInverterManagerService inverterManagerService
+@inject ILocalStorageService localStorage
 @implements IDisposable
 
 <PageTitle>Solis Manager</PageTitle>
@@ -53,9 +54,10 @@
                         <MudCheckBox @bind-Value="comparePrices" @bind-Value:after="@RecalcConsmption" Label="Compare" title="Enable historic tariff cost comparison"/>
                     </ChildContent>
                 </ConfigSettingHelp>
+                <MudCheckBox @bind-Value="includeStandingCharge" @bind-Value:after="@RecalcConsmption" Label="Standing Charge" title="Include standing charge"/>
                 @if (vppEnabled)
                 {
-                    <MudCheckBox @bind-Value="includeVppEarnings" @bind-Value:after="@RecalcConsmption" Label="Include VPP" title="Include VPP earnings"/>
+                    <MudCheckBox @bind-Value="includeVppEarnings" @bind-Value:after="@RecalcConsmption" Label="VPP Earnings" title="Include VPP earnings"/>
                 }
                 @if (comparePrices)
                 {
@@ -89,7 +91,7 @@
     {
         @if (selectedView == ViewSelector.ViewType.Chart)
         {
-            <ConsumptionChart ChartData="consumptionData" SelectedGrouping="@selectedGrouping" IncludeVPPEarnings="includeVppEarnings"/>
+            <ConsumptionChart ChartData="consumptionData" SelectedGrouping="@selectedGrouping" IncludeVPPEarnings="includeVppEarnings" IncludeStandingCharge="includeStandingCharge"/>
         }
         else
         {
@@ -98,6 +100,7 @@
                     <MudTh>Period</MudTh>
                     <MudTh>Tariff</MudTh>
                     <MudTh>Standing Charge</MudTh>
+                    <MudTh>Ave Standing Charge</MudTh>
                     <MudTh>Imported (kWh)</MudTh>
                     <MudTh>Import Price Paid (p/kWh)</MudTh>
                     <MudTh>Import Cost (£)</MudTh>
@@ -117,6 +120,7 @@
                 <RowTemplate>
                     <MudTd><DateDisplay Date="@context.StartTime"/></MudTd>
                     <MudTd>@context.Tariffs</MudTd>
+                    <MudTd>@Math.Round(context.TotalStandingCharge, 2)</MudTd>
                     <MudTd>@Math.Round(context.AverageStandingCharge, 2)</MudTd>
                     <MudTd>@Math.Round(context.TotalImport, 2)</MudTd>
                     <MudTd>@Math.Round(context.AverageImportPrice, 2)</MudTd>
@@ -128,7 +132,7 @@
                     {
                         <MudTd><Price Value="@(context.TotalVPPEarnings)"/></MudTd>
                     }
-                    <MudTd><Price Value="@(context.NetCost(includeVppEarnings))" Colours="Price.ColorType.PositiveRed"/></MudTd>
+                    <MudTd><Price Value="@(context.NetCost(includeVppEarnings, includeStandingCharge))" Colours="Price.ColorType.PositiveRed"/></MudTd>
                     @if (comparePrices)
                     {
                         <MudTd><Price Value="@GetComparisonCost(context.StartTime!.Value)" Colours="Price.ColorType.PositiveRed"/></MudTd>
@@ -159,12 +163,13 @@
     private decimal GetComparisonCost(DateTime? date)
     {
         if (date != null && comparisonLookup != null && comparisonLookup.TryGetValue(date.Value, out var cost))
-            return cost.NetCost(false);
+            return cost.NetCost(false, includeStandingCharge);
         return 0;
     }
     
     private bool comparePrices = false;
     private bool includeVppEarnings = true;
+    private bool includeStandingCharge = false;
     private bool vppEnabled = false;
     private string? currentTariff;
     private string? overrideExportTariffCode;
@@ -201,9 +206,12 @@
     ];
 
     private string TariffSummary(OctopusConsumption? item) => $"{item?.ImportTariff}" + (item?.DailyStandingCharge != null ? $" ({item.DailyStandingCharge:F2}p/day)" : string.Empty);
-    private decimal? TotalNetCost => consumptionData?.ConsumptionData.Sum(x => x.NetCost(includeVppEarnings));
-    private decimal? TotalNetComparisonCost => consumptionData?.ComparisonConsumptionData?.Sum(x => x.NetCost(includeVppEarnings));
+    private decimal? TotalNetCost => consumptionData?.ConsumptionData.Sum(x => x.NetCost(includeVppEarnings, includeStandingCharge));
+    private decimal? TotalNetComparisonCost => consumptionData?.ComparisonConsumptionData?.Sum(x => x.NetCost(includeVppEarnings, includeStandingCharge));
     private decimal? ComparisonDelta => TotalNetComparisonCost - TotalNetCost;
+
+    private const string VPPSettingName = "IncludeVppEarnings";
+    private const string StandingChargeSettingName = "IncludeStandingCharge";
     
     public void Dispose()
     {
@@ -214,6 +222,9 @@
     {
         loading = true;
         StateHasChanged();
+
+        await localStorage.SetItemAsync(StandingChargeSettingName, includeStandingCharge);
+        await localStorage.SetItemAsync(VPPSettingName, includeStandingCharge);
 
         await tokenSource.CancelAsync();
         tokenSource = new();
@@ -240,6 +251,9 @@
     {
         AddPrevYearDropdownItems();
         
+        includeStandingCharge = await localStorage.GetItemAsync<bool?>(StandingChargeSettingName) ?? false;
+        includeVppEarnings = await localStorage.GetItemAsync<bool?>(VPPSettingName) ?? true;
+
         vppEnabled = await inverterManagerService.VPPEnabled();
         config = await inverterManagerService.GetConfig();
         currentTariff = config.ProductCode;

@@ -31,6 +31,7 @@ public class GroupedConsumption
     public DateTime? EndTime { get; set; }
     public string Tariffs { get; set; } = string.Empty;
     public decimal AverageStandingCharge { get; set; }
+    public decimal TotalStandingCharge { get; set; }
     public decimal TotalImport { get; set; }
     public decimal TotalImportCost { get; set; }
     public decimal AverageImportPrice { get; set; }
@@ -38,5 +39,7 @@ public class GroupedConsumption
     public decimal TotalExportProfit { get; set; }
     public decimal AverageExportPrice { get; set; }
     public decimal TotalVPPEarnings { get; set; }
-    public decimal NetCost(bool includeVpp) => TotalImportCost - TotalExportProfit - (includeVpp ? TotalVPPEarnings : 0);
+    public decimal NetCost(bool includeVpp, bool includeStandingCharge) => TotalImportCost - TotalExportProfit - 
+                                                                           (includeVpp ? TotalVPPEarnings : 0) +
+                                                                           (includeStandingCharge ? TotalStandingCharge : 0);
 }
