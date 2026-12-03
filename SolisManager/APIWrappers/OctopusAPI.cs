@@ -44,6 +44,8 @@ public class OctopusAPI(IMemoryCache memoryCache, ILogger<OctopusAPI> logger, IU
         new MemoryCacheEntryOptions()
             .SetSize(1)
             .SetAbsoluteExpiration(TimeSpan.FromHours(12));
+
+    private const string baseUrl = "https://api.oegb-kraken.energy";
     
     private IEnumerable<DateTime> GetIndividualMonths(DateTime startDate, DateTime endDate)
     {
@@ -446,7 +448,7 @@ public class OctopusAPI(IMemoryCache memoryCache, ILogger<OctopusAPI> logger, IU
             var variables = new { api = apiKey };
             var payload = new { query = krakenQuery, variables = variables };
 
-            var response = await "https://api.octopus.energy"
+            var response = await baseUrl
                 .WithHeader("User-Agent", userAgentProvider.UserAgent)
                 .AppendPathSegment("/v1/graphql/")
                 .PostJsonAsync(payload)
@@ -477,7 +479,7 @@ public class OctopusAPI(IMemoryCache memoryCache, ILogger<OctopusAPI> logger, IU
 
         try
         {
-            var responseStr = await "https://api.octopus.energy"
+            var responseStr = await baseUrl
                 .WithHeader("User-Agent", userAgentProvider.UserAgent)
                 .WithOctopusAuth(token)
                 .AppendPathSegment("/v1/graphql/")
@@ -682,11 +684,11 @@ public class OctopusAPI(IMemoryCache memoryCache, ILogger<OctopusAPI> logger, IU
         if( memoryCache.TryGetValue<OctopusAccountDetails>(cacheKey, out var accountDetails ) )
             return accountDetails;
         
-        // https://api.octopus.energy/v1/accounts/{number}
+        // baseUrl/v1/accounts/{number}
 
         try
         {
-            var response = await "https://api.octopus.energy/"
+            var response = await baseUrl
                 .WithHeader("User-Agent", userAgentProvider.UserAgent)
                 .WithOctopusAuth(token)
                 .AppendPathSegment($"/v1/accounts/{accountNumber}/")
@@ -804,7 +806,7 @@ private enum MeterType
         
         try
         {
-            var response = await "https://api.octopus.energy/"
+            var response = await baseUrl
                 .WithHeader("User-Agent", userAgentProvider.UserAgent)
                 .AppendPathSegment($"/v1/products/{code}")
                 .GetStringAsync();
@@ -866,7 +868,7 @@ private enum MeterType
         
         try
         {
-            var response = await "https://api.octopus.energy/"
+            var response = await baseUrl
                 .WithHeader("User-Agent", userAgentProvider.UserAgent)
                 .AppendPathSegment($"/v1/products/")
                 .GetStringAsync();
@@ -1117,7 +1119,7 @@ private enum MeterType
 
         List<Task<IEnumerable<ConsumptionRecord>>> tasks = new();
         
-        var task = months.Select((month) =>
+        var task = months.Select(month =>
             GetConsumptionForMeterForMonth(apiKey, meterPoint, month, isExport, token));
 
         tasks.AddRange(task);
@@ -1176,7 +1178,7 @@ private enum MeterType
             logger.LogInformation("  Requesting consumption data for {T} meter S/N {M}", isExport ? "export" : "import", serial);
             try
             {
-                var url = "https://api.octopus.energy"
+                var url = baseUrl
                     .WithOctopusAuth(authToken)
                     .WithHeader("User-Agent", userAgentProvider.UserAgent)
                     .AppendPathSegment("/v1/electricity-meter-points")
