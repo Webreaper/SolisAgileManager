@@ -224,7 +224,7 @@
         StateHasChanged();
 
         await localStorage.SetItemAsync(StandingChargeSettingName, includeStandingCharge);
-        await localStorage.SetItemAsync(VPPSettingName, includeStandingCharge);
+        await localStorage.SetItemAsync(VPPSettingName, includeVppEarnings);
 
         await tokenSource.CancelAsync();
         tokenSource = new();
