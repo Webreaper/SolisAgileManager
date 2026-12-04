@@ -23,6 +23,13 @@
                     }
                 </MudSelect>
                 <div class="costs-summary">
+                    <MudCheckBox @bind-Value="includeStandingCharge" Size="Size.Small" Dense @bind-Value:after="@RecalcConsmption" Label="Standing Charge" title="Include standing charge"/>
+                    @if (vppEnabled)
+                    {
+                        <MudCheckBox @bind-Value="includeVppEarnings" Size="Size.Small" Dense @bind-Value:after="@RecalcConsmption" Label="VPP Earnings" title="Include VPP earnings"/>
+                    }
+                </div>
+                <div class="costs-summary">
                     <div class="total-cost">Total: <Price Value="@TotalNetCost" Colours="Price.ColorType.PositiveRed" /></div>
                     <div class="total-cost">Avg Import: <Price Value="@AverageImportCost" Formatter="@(x => $"{x:N2}p/kWh")"/></div>
                 </div>
@@ -44,6 +51,7 @@
                         </div>
                     </div>
                 }
+                
                 <ConfigSettingHelp>
                     <HelpContent>
                         The comparison feature allows to you see what your historic consumption/usage would have cost with other tariffs.
@@ -54,11 +62,7 @@
                         <MudCheckBox @bind-Value="comparePrices" @bind-Value:after="@RecalcConsmption" Label="Compare" title="Enable historic tariff cost comparison"/>
                     </ChildContent>
                 </ConfigSettingHelp>
-                <MudCheckBox @bind-Value="includeStandingCharge" @bind-Value:after="@RecalcConsmption" Label="Standing Charge" title="Include standing charge"/>
-                @if (vppEnabled)
-                {
-                    <MudCheckBox @bind-Value="includeVppEarnings" @bind-Value:after="@RecalcConsmption" Label="VPP Earnings" title="Include VPP earnings"/>
-                }
+
                 @if (comparePrices)
                 {
                     <div class="comparison-selection">
