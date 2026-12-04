@@ -548,36 +548,60 @@ public class OctopusAPI(IMemoryCache memoryCache, ILogger<OctopusAPI> logger, IU
 
     private async Task<TOutput?> CallGraphQL<TOutput>(string apiKey, string krakenQuery, object variables, bool logResponse = false)
     {
+        int[] backoffRetryDelays = [50, 200, 500, 1000, 5000];
         var token = await GetAuthToken(apiKey);
         var payload = new { query = krakenQuery, variables = variables };
 
-        try
+        for (int attempt = 0; attempt < backoffRetryDelays.Length; attempt++)
         {
-            var responseStr = await OctopusBaseUrl
-                .WithHeader("User-Agent", userAgentProvider.UserAgent)
-                .WithOctopusAuth(token)
-                .AppendPathSegment("/v1/graphql/")
-                .PostJsonAsync(payload)
-                .ReceiveString();
-
-            if (!string.IsNullOrEmpty(responseStr))
+            try
             {
-                if (logResponse)
-                    logger.LogInformation("GraphQL Response: {Response}", responseStr);
+                if( attempt > 0 )
+                    logger.LogWarning("GraphQL call retrying - attempt {N}, {Q}", attempt, krakenQuery);
 
-                var response = JsonSerializer.Deserialize<TOutput>(responseStr);
+                var responseStr = await OctopusBaseUrl
+                    .WithHeader("User-Agent", userAgentProvider.UserAgent)
+                    .WithOctopusAuth(token)
+                    .AppendPathSegment("/v1/graphql/")
+                    .PostJsonAsync(payload)
+                    .ReceiveString();
 
-                return response;
+                if (!string.IsNullOrEmpty(responseStr))
+                {
+                    if (logResponse)
+                        logger.LogInformation("GraphQL Response: {Response}", responseStr);
+
+                    var response = JsonSerializer.Deserialize<TOutput>(responseStr);
+
+                    if (response != null)
+                        return response;
+
+                    LogGraphQLError(responseStr);
+                }
+
+                // Delay before the next call
+                await Task.Delay(backoffRetryDelays[attempt]);
             }
-        }
-        catch (Exception ex)
-        {
-            logger.LogError(ex, "Exception calling GraphQL for {Query}", krakenQuery);
+            catch (Exception ex)
+            {
+                logger.LogError(ex, "Exception calling GraphQL for {Query}", krakenQuery);
+            }
         }
 
         return default;
     }
-    
+
+    private void LogGraphQLError(string responseStr)
+    {
+        var error = JsonSerializer.Deserialize<GraphQLRecord>(responseStr);
+
+        var firstError = error?.errors.FirstOrDefault();
+        if( firstError != null)
+            logger.LogWarning("GraphQL Error: {Msg} [{Code}]",firstError.message, firstError.extensions.errorCode);
+        else
+            logger.LogWarning("GraphQL Error: Unable to deserialize error payload");
+    }
+
 
     public async Task<KrakenPlannedDispatch[]?> GetIOGSmartChargeTimesDeprecated(string apiKey, string accountNumber)
     {
@@ -1388,6 +1412,12 @@ private enum MeterType
     private record OctopusPrices(int count, OctopusRate[] results, string? next);
 
     public record Consumption(int count, IEnumerable<ConsumptionRecord> results, string? next);
+
+    public record GraphQLErrorExt(string errorType, string errorCode, string errorDescription);
+
+    public record GraphQLError(string message, string path, GraphQLErrorExt extensions);
+
+    public record GraphQLRecord(IEnumerable<GraphQLError> errors);
 
     public record ConsumptionRecord
     {
