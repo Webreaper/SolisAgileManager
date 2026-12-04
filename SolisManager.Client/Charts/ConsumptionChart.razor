@@ -25,7 +25,14 @@
                             <Price Label="Export Total" Value="@context.DataPoint.Items.Sum(e => e.TotalExportProfit)" Colours="Price.ColorType.PositiveGreen"/>
                             <div class="price-row">Export Average: @context.DataPoint.Items.Average(e => e.AverageExportPrice).ToString("N2")<text>p/kWh</text></div>
                         }
-                        <Price Label="VPP Earnings" Value="@context.DataPoint.Items.Sum(e => e.TotalVPPEarnings)" Colours="Price.ColorType.PositiveGreen"/>
+                        @if (IncludeStandingCharge)
+                        {
+                            <Price Label="Standing Charge" Value="@context.DataPoint.Items.Sum(e => e.TotalStandingCharge)" Colours="Price.ColorType.PositiveRed"/>
+                        }
+                        @if (IncludeVPPEarnings)
+                        {
+                            <Price Label="VPP Earnings" Value="@context.DataPoint.Items.Sum(e => e.TotalVPPEarnings)" Colours="Price.ColorType.PositiveGreen"/>
+                        }
                     </div>
                 </ApexPointTooltip>
                 
