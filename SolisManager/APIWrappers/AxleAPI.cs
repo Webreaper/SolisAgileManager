@@ -48,8 +48,8 @@ public class AxleApi(SolisManagerConfig config, IUserAgentProvider userAgentProv
         var today = DateOnly.FromDateTime(DateTime.Today);
         return new AxleEvent
         {
-            start_time = new DateTime(today, new TimeOnly(07, 30, 00)),
-            end_time = new DateTime(today, new TimeOnly(08, 30, 00)),
+            start_time = new DateTime(today, new TimeOnly(17, 00, 00)),
+            end_time = new DateTime(today, new TimeOnly(18, 00, 00)),
             import_export = "export", 
             updated_at = DateTime.Now
         };
@@ -76,14 +76,14 @@ public class AxleApi(SolisManagerConfig config, IUserAgentProvider userAgentProv
 
             AxleEvent axleEvent;
             
-            // if (config.Simulate)
-            // {
+            //if (config.Simulate)
+            //{
             //     axleEvent = GetDummyAxleEvent();
-            // }
-            // else
-            {
+            //}
+            //else
+            //{
                 axleEvent =await url.GetJsonAsync<AxleEvent>();
-            }
+            //}
 
             axleEvents.Clear();
             

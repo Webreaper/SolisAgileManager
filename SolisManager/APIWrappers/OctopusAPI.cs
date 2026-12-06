@@ -1,4 +1,5 @@
 
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Net;
 using System.Security.Authentication;
@@ -43,7 +44,66 @@ public class OctopusAPI(IMemoryCache memoryCache, ILogger<OctopusAPI> logger, IU
         new MemoryCacheEntryOptions()
             .SetSize(1)
             .SetAbsoluteExpiration(TimeSpan.FromHours(12));
+
+    private const string OctopusApiHostLegacy = "api.octopus.energy";
+    private const string OctopusApiHost = "api.oegb-kraken.energy";
+    private const string OctopusBaseUrl = $"https://{OctopusApiHost}";
     
+     /// <summary>
+    /// Validates an absolute Octopus API URL before it is used with credentials attached, and
+    /// rewrites the legacy host to the current one.
+    /// </summary>
+    /// <remarks>
+    /// Pagination `next` links and product `links[].href` values arrive from the API as full
+    /// URLs and were previously followed verbatim. That means whatever host those fields name
+    /// receives the request, and for consumption calls also the Kraken bearer token. This
+    /// method is the single choke point: HTTPS only, one of the two known hosts after the
+    /// legacy rewrite, no userinfo, no non-default port, and the path and query preserved
+    /// exactly. Anything else returns null so the caller stops rather than sending a token
+    /// somewhere unexpected.
+    /// </remarks>
+    private static string? NormaliseOctopusUrl(string? url)
+    {
+        if (string.IsNullOrWhiteSpace(url))
+            return null;
+
+        if (!Uri.TryCreate(url.Trim(), UriKind.Absolute, out var uri))
+            return null;
+
+        // HTTPS only. A downgrade to http would expose the bearer token in transit, and there
+        // is no legitimate plaintext Octopus endpoint.
+        if (!string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
+            return null;
+
+        // No credentials in the URL: we authenticate with a header, and userinfo in a link is
+        // either a mistake or an attempt to smuggle something.
+        if (!string.IsNullOrEmpty(uri.UserInfo))
+            return null;
+
+        // A non-default port is not something the Octopus API uses, and it is a cheap way to
+        // make a hostile link look like the real host at a glance.
+        if (!uri.IsDefaultPort)
+            return null;
+
+        var host = uri.Host;
+        if (!string.Equals(host, OctopusApiHost, StringComparison.OrdinalIgnoreCase))
+        {
+            if (!string.Equals(host, OctopusApiHostLegacy, StringComparison.OrdinalIgnoreCase))
+                return null;
+
+            // Legacy host: rebuild on the current host, keeping the rest of the request intact.
+            var builder = new UriBuilder(uri)
+            {
+                Host = OctopusApiHost,
+                Port = -1,
+                Scheme = Uri.UriSchemeHttps
+            };
+            return builder.Uri.AbsoluteUri;
+        }
+
+        return uri.AbsoluteUri;
+    }
+     
     private IEnumerable<DateTime> GetIndividualMonths(DateTime startDate, DateTime endDate)
     {
         var result = new List<DateTime>();
@@ -307,9 +367,18 @@ public class OctopusAPI(IMemoryCache memoryCache, ILogger<OctopusAPI> logger, IU
     private async Task<List<OctopusRate>> GetPagedTariffPrices(string tariffLink, DateTime start, DateTime end, CancellationToken token)
     {
         var pageSize = 200;
+
+        var safeLink = NormaliseOctopusUrl(tariffLink);
+        
+        if (safeLink == null)
+        {
+            logger.LogWarning("Ignoring tariff link with an unexpected host, scheme or port");
+            return [];
+        }
+        
         var rates = new List<OctopusRate>();
 
-        var url = tariffLink
+        var url = safeLink
             .WithHeader("User-Agent", userAgentProvider.UserAgent)
             .SetQueryParams(new
             {
@@ -327,7 +396,15 @@ public class OctopusAPI(IMemoryCache memoryCache, ILogger<OctopusAPI> logger, IU
             // Paginate
             while (!string.IsNullOrEmpty(prices?.next))
             {
-                prices = await prices.next
+                var nextUrl =  NormaliseOctopusUrl(prices.next);
+                
+                if (nextUrl == null)
+                {
+                    logger.LogWarning("Stopping tariff pagination: next link has an unexpected host, scheme or port");
+                    break;
+                }
+                
+                prices = await nextUrl
                     .WithHeader("User-Agent", userAgentProvider.UserAgent)
                     .GetJsonAsync<OctopusPrices?>(cancellationToken: token);
 
@@ -445,7 +522,7 @@ public class OctopusAPI(IMemoryCache memoryCache, ILogger<OctopusAPI> logger, IU
             var variables = new { api = apiKey };
             var payload = new { query = krakenQuery, variables = variables };
 
-            var response = await "https://api.octopus.energy"
+            var response = await OctopusBaseUrl
                 .WithHeader("User-Agent", userAgentProvider.UserAgent)
                 .AppendPathSegment("/v1/graphql/")
                 .PostJsonAsync(payload)
@@ -471,36 +548,60 @@ public class OctopusAPI(IMemoryCache memoryCache, ILogger<OctopusAPI> logger, IU
 
     private async Task<TOutput?> CallGraphQL<TOutput>(string apiKey, string krakenQuery, object variables, bool logResponse = false)
     {
+        int[] backoffRetryDelays = [50, 200, 500, 1000, 5000];
         var token = await GetAuthToken(apiKey);
         var payload = new { query = krakenQuery, variables = variables };
 
-        try
+        for (int attempt = 0; attempt < backoffRetryDelays.Length; attempt++)
         {
-            var responseStr = await "https://api.octopus.energy"
-                .WithHeader("User-Agent", userAgentProvider.UserAgent)
-                .WithOctopusAuth(token)
-                .AppendPathSegment("/v1/graphql/")
-                .PostJsonAsync(payload)
-                .ReceiveString();
-
-            if (!string.IsNullOrEmpty(responseStr))
+            try
             {
-                if (logResponse)
-                    logger.LogInformation("GraphQL Response: {Response}", responseStr);
+                if( attempt > 0 )
+                    logger.LogWarning("GraphQL call retrying - attempt {N}, {Q}", attempt, krakenQuery);
 
-                var response = JsonSerializer.Deserialize<TOutput>(responseStr);
+                var responseStr = await OctopusBaseUrl
+                    .WithHeader("User-Agent", userAgentProvider.UserAgent)
+                    .WithOctopusAuth(token)
+                    .AppendPathSegment("/v1/graphql/")
+                    .PostJsonAsync(payload)
+                    .ReceiveString();
 
-                return response;
+                if (!string.IsNullOrEmpty(responseStr))
+                {
+                    if (logResponse)
+                        logger.LogInformation("GraphQL Response: {Response}", responseStr);
+
+                    var response = JsonSerializer.Deserialize<TOutput>(responseStr);
+
+                    if (response != null)
+                        return response;
+
+                    LogGraphQLError(responseStr);
+                }
+
+                // Delay before the next call
+                await Task.Delay(backoffRetryDelays[attempt]);
             }
-        }
-        catch (Exception ex)
-        {
-            logger.LogError(ex, "Exception calling GraphQL for {Query}", krakenQuery);
+            catch (Exception ex)
+            {
+                logger.LogError(ex, "Exception calling GraphQL for {Query}", krakenQuery);
+            }
         }
 
         return default;
     }
-    
+
+    private void LogGraphQLError(string responseStr)
+    {
+        var error = JsonSerializer.Deserialize<GraphQLRecord>(responseStr);
+
+        var firstError = error?.errors.FirstOrDefault();
+        if( firstError != null)
+            logger.LogWarning("GraphQL Error: {Msg} [{Code}]",firstError.message, firstError.extensions.errorCode);
+        else
+            logger.LogWarning("GraphQL Error: Unable to deserialize error payload");
+    }
+
 
     public async Task<KrakenPlannedDispatch[]?> GetIOGSmartChargeTimesDeprecated(string apiKey, string accountNumber)
     {
@@ -625,6 +726,10 @@ public class OctopusAPI(IMemoryCache memoryCache, ILogger<OctopusAPI> logger, IU
                           """;
         var response = await CallGraphQL<KrakenFlexDispatchResponse>(apiKey, krakenQuery, new { deviceId = device.id }, true);
 
+        // If we get an error return null, rather than an empty collection
+        if (response == null)
+            return null;
+        
         if (response?.data?.flexPlannedDispatches != null && response.data.flexPlannedDispatches.Length != 0)
         {
             // Pick out the ones with smart-charge, they're the ones we care about
@@ -677,11 +782,11 @@ public class OctopusAPI(IMemoryCache memoryCache, ILogger<OctopusAPI> logger, IU
         if( memoryCache.TryGetValue<OctopusAccountDetails>(cacheKey, out var accountDetails ) )
             return accountDetails;
         
-        // https://api.octopus.energy/v1/accounts/{number}
+        // baseUrl/v1/accounts/{number}
 
         try
         {
-            var response = await "https://api.octopus.energy/"
+            var response = await OctopusBaseUrl
                 .WithHeader("User-Agent", userAgentProvider.UserAgent)
                 .WithOctopusAuth(token)
                 .AppendPathSegment($"/v1/accounts/{accountNumber}/")
@@ -799,7 +904,7 @@ private enum MeterType
         
         try
         {
-            var response = await "https://api.octopus.energy/"
+            var response = await OctopusBaseUrl
                 .WithHeader("User-Agent", userAgentProvider.UserAgent)
                 .AppendPathSegment($"/v1/products/{code}")
                 .GetStringAsync();
@@ -861,7 +966,7 @@ private enum MeterType
         
         try
         {
-            var response = await "https://api.octopus.energy/"
+            var response = await OctopusBaseUrl
                 .WithHeader("User-Agent", userAgentProvider.UserAgent)
                 .AppendPathSegment($"/v1/products/")
                 .GetStringAsync();
@@ -911,34 +1016,30 @@ private enum MeterType
             return null;
         }
 
-        var importMeter = meters.FirstOrDefault(x => !x.is_export);
+        var importMeterpoints = meters.Where(x => !x.is_export).FirstOrDefault();
 
-        if (importMeter == null)
+        if (importMeterpoints == null)
         {
-            logger.LogWarning("No import meter found in account");
+            logger.LogWarning("No import meterpoints found in account");
             return null;
         }
         
         var response = new RawConsumptionResponse();
         
-        var importMeterTask = GetConsumptionForMeter(apiKey, importMeter, req.Start, req.End, false, token);
+        IEnumerable<ConsumptionRecord> exportConsumption = [];
+        var importConsumption = await GetConsumptionForMeters(apiKey, importMeterpoints, req.Start, req.End, false, token);
         Task<IEnumerable<ConsumptionRecord>?> exportMeterTask = Task.FromResult<IEnumerable<ConsumptionRecord>?>(null);
         
         var exportMeter = meters.FirstOrDefault(x => x.is_export);
 
         if (exportMeter != null)
-            exportMeterTask = GetConsumptionForMeter(apiKey, exportMeter, req.Start, req.End, true, token);
+            exportConsumption = await GetConsumptionForMeters(apiKey, exportMeter, req.Start, req.End, true, token);
         else
             logger.LogWarning("No export meter found in account");
-
-        await Task.WhenAll(importMeterTask, exportMeterTask);
-
-        var importConsumption = await importMeterTask;
-        var exportConsumption = await exportMeterTask;
-
+        
         if (importConsumption != null && importConsumption.Any())
         {
-            var data = await GetEnrichedConsumptionData(importConsumption, exportConsumption, importMeter, exportMeter, null, null, token);
+            var data = await GetEnrichedConsumptionData(importConsumption, exportConsumption, importMeterpoints, exportMeter, null, null, token);
             
             response.RawConsumptionData = data
                                     .Where(x => x.PeriodStart >= req.Start)
@@ -948,7 +1049,7 @@ private enum MeterType
                 !string.IsNullOrEmpty(req.OverrideExportTariffCode))
             {
                 var comparisonData = await GetEnrichedConsumptionData(importConsumption,
-                    exportConsumption, importMeter, exportMeter,
+                    exportConsumption, importMeterpoints, exportMeter,
                     req.OverrideImportTariffCode, req.OverrideExportTariffCode, token);
 
                 response.RawComparisonConsumptionData = comparisonData
@@ -959,7 +1060,7 @@ private enum MeterType
             return response;
         }
 
-        logger.LogWarning("No consumption data found from import meter");
+        logger.LogWarning("No consumption data found from import meter (MPAN: {Mpan}, {S} => {E})", importMeterpoints.mpan, req.Start, req.End);
         return null;
     }
 
@@ -1107,42 +1208,65 @@ private enum MeterType
         return (tariffCode, rates);
     }
 
-    public async Task<IEnumerable<ConsumptionRecord>?> GetConsumptionForMeter(string apiKey,
-        OctopusMeterPoints meterPoints, DateTime startDate, DateTime endDate, bool isExport, CancellationToken token)
+    public async Task<IEnumerable<ConsumptionRecord>?> GetConsumptionForMeters(string apiKey,
+               OctopusMeterPoints meterPoint, DateTime startDate, DateTime endDate, bool isExport, CancellationToken token)
     {
         var months = GetIndividualMonths(startDate, endDate);
-        var allConsumption = new List<ConsumptionRecord>();
 
-        foreach (var month in months)
-        {
-            var monthConsumption = await GetConsumptionForMeterForMonth(apiKey, meterPoints, month, isExport, token);
+//        months = [new DateTime(2024, 05, 01, 00, 00, 01)];
 
-            if (monthConsumption != null)
-                allConsumption.AddRange(monthConsumption);
-        }
+        List<Task<IEnumerable<ConsumptionRecord>>> tasks = new();
+        
+        var task = months.Select(month =>
+            GetConsumptionForMeterForMonth(apiKey, meterPoint, month, isExport, token));
+
+        tasks.AddRange(task);
+
+        ConcurrentBag<IEnumerable<ConsumptionRecord>> results = new();
+        await Parallel.ForEachAsync(tasks, new ParallelOptions { MaxDegreeOfParallelism = 2 }, 
+                async (t, _) =>
+                {
+                    var records = await t;
+                    results.Add(records);
+                });
+
+        var allConsumption = results.SelectMany(x => x).ToList();
 
         // Return a cloned copy, so we don't subvert the cached data
         return allConsumption.Clone();
-    }   
-    
-    public async Task<IEnumerable<ConsumptionRecord>?> GetConsumptionForMeterForMonth(string apiKey, OctopusMeterPoints meterPoints, 
+    }
+
+    public async Task<IEnumerable<ConsumptionRecord>> GetConsumptionForMeterForMonth(string apiKey,
+        OctopusMeterPoints meterPoints,
+        DateTime monthStart, bool isExport, CancellationToken token)
+    {
+        List<ConsumptionRecord> results = new();
+        
+        foreach (var meter in meterPoints.meters)
+        {
+            results.AddRange(await GetConsumptionForMeterForMonth(apiKey, meterPoints.mpan, meter, monthStart, isExport, token));
+        }
+
+        return results;
+    }
+
+    public async Task<IEnumerable<ConsumptionRecord>> GetConsumptionForMeterForMonth(string apiKey, string mpan, OctopusMeter meter, 
                             DateTime monthStart, bool isExport, CancellationToken token)
     {
         // Which meter to use? Use the last one.
-        var meter = meterPoints.meters.LastOrDefault();
-        var serial = meter?.serial_number;
+        var serial = meter.serial_number;
 
-        var cacheKey = $"consumption-{meterPoints.mpan}-{serial}-{monthStart:yyyyMM}";
+        var cacheKey = $"consumption-{mpan}-{serial}-{monthStart:yyyyMM}";
 
         if (memoryCache.TryGetValue(cacheKey, out List<ConsumptionRecord>? results))
-            return results;
+            return results ?? [];
         
         var authToken = await GetAuthToken(apiKey);
         
         // https://api.octopus.energy/v1/electricity-meter-points/< MPAN >/meters/< meter serial number >/consumption/?
         //                  page_size=100&period_from=2023-03-29T00:00Z&period_to=2023-03-29T01:29Z&order_by=period
 
-        ArgumentNullException.ThrowIfNull(meterPoints);
+        ArgumentNullException.ThrowIfNull(meter);
         var start = new DateTime(monthStart.Year, monthStart.Month, monthStart.Day, 0, 0, 0, DateTimeKind.Local);
         var end = start.AddMonths(1).AddSeconds(-1);
         var pageSize = 200;
@@ -1152,11 +1276,11 @@ private enum MeterType
             logger.LogInformation("  Requesting consumption data for {T} meter S/N {M}", isExport ? "export" : "import", serial);
             try
             {
-                var url = "https://api.octopus.energy"
+                var url = OctopusBaseUrl
                     .WithOctopusAuth(authToken)
                     .WithHeader("User-Agent", userAgentProvider.UserAgent)
                     .AppendPathSegment("/v1/electricity-meter-points")
-                    .AppendPathSegment(meterPoints.mpan)
+                    .AppendPathSegment(mpan)
                     .AppendPathSegment("meters")
                     .AppendPathSegment(serial)
                     .AppendPathSegment("consumption/")
@@ -1177,7 +1301,15 @@ private enum MeterType
                     // Paginate
                     while (!string.IsNullOrEmpty(result?.next))
                     {
-                        result = await result.next
+                        var nextUrl = NormaliseOctopusUrl(result?.next);
+                        
+                        if (nextUrl == null)
+                        {
+                            logger.LogWarning("Stopping consumption pagination: next link has an unexpected host, scheme or port");
+                            break;
+                        }
+                        
+                        result = await nextUrl
                             .WithOctopusAuth(authToken)
                             .WithHeader("User-Agent", userAgentProvider.UserAgent)
                             .GetJsonAsync<Consumption?>(cancellationToken: token);
@@ -1249,7 +1381,7 @@ private enum MeterType
         var missing = new List<ConsumptionRecord>();
         foreach (var record in sorted.Skip(1).ToList())
         {
-            while(prev.interval_end != record.interval_start)
+            while(prev != null && prev.interval_end != record.interval_start)
             {
                 var toAdd = new ConsumptionRecord
                 { 
@@ -1280,6 +1412,12 @@ private enum MeterType
     private record OctopusPrices(int count, OctopusRate[] results, string? next);
 
     public record Consumption(int count, IEnumerable<ConsumptionRecord> results, string? next);
+
+    public record GraphQLErrorExt(string errorType, string errorCode, string errorDescription);
+
+    public record GraphQLError(string message, string path, GraphQLErrorExt extensions);
+
+    public record GraphQLRecord(IEnumerable<GraphQLError> errors);
 
     public record ConsumptionRecord
     {

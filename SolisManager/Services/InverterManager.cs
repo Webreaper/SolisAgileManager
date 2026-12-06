@@ -1212,7 +1212,7 @@ public class InverterManager : IInverterManagerService, IInverterRefreshService
                             Type = AutoOverrideType.AxleEvent,
                             Notify = !notifiedSlots.Contains(pair.slot.valid_from)
                         };
-                        prevSlotAction = SlotAction.Charge;
+                        prevSlotAction = SlotAction.Discharge;
                     }
 
                     firstNotification = false;
@@ -1226,11 +1226,25 @@ public class InverterManager : IInverterManagerService, IInverterRefreshService
                     var prevTwoSlots = slots.GetPreviousNItems(prepSlots,
                         x => x.VPPOverride != null && x.VPPOverride.Type == AutoOverrideType.AxleEvent);
 
-                    if (config.AxlePrechargeBoostOnly && prevSlotAction == SlotAction.Charge)
-                        prevSlotAction = SlotAction.ChargeIfLowBattery;
-                    
+                    // For the two slots before, apply the right behaviour. 
                     foreach (var slot in prevTwoSlots)
                     {
+                        if (prevSlotAction == SlotAction.Charge && slot.ActionToExecute.action == SlotAction.Charge)
+                            continue;
+
+                        if (prevSlotAction == SlotAction.Discharge && slot.ActionToExecute.action == SlotAction.Discharge)
+                            continue;
+                        
+                        // Don't boost if the previous slot is already charge slot
+                        if (slot.ActionToExecute.action != SlotAction.Charge &&
+                            prevSlotAction == SlotAction.Charge && 
+                            config.AxlePrechargeBoostOnly)
+                        {
+                            // The previous slot was not a 'charge' slot, and we've got
+                            // 'Precharge Boost' enabled, so change the action to 'Boost'
+                            prevSlotAction = SlotAction.ChargeIfLowBattery;
+                        }
+                    
                         slot.VPPOverride = new SlotOverride
                         {
                             Action = prevSlotAction,
@@ -1249,66 +1263,76 @@ public class InverterManager : IInverterManagerService, IInverterRefreshService
         {
             logger.LogInformation("Checking for IOG Smart Charge slots....");
 
-            // First, clear any existing IOG Auto Overrides. We recalculate them every time.
-            foreach (var slot in slots.Where(x => x.AutoOverride?.Type == AutoOverrideType.IOGSmartCharge))
-                slot.AutoOverride = null;
-            
             try
             {
-                var dispatches = await octopusAPI.GetIOGSmartChargeTimes(config.OctopusAPIKey, config.OctopusAccountNumber);
-                if (dispatches != null && dispatches.Any())
+                var dispatches =
+                    await octopusAPI.GetIOGSmartChargeTimes(config.OctopusAPIKey, config.OctopusAccountNumber);
+
+                // If the collection is non-null, then the call succeeded. 
+                if (dispatches != null)
                 {
-                    var iogChargeSlots = new Dictionary<DateTime, PricePlanSlot>();
-                    // Get the lowest rate in the upcoming tariff slots
-                    var lowestRate = slots.Min(x => x.value_inc_vat);
-                    
-                    foreach (var dispatch in dispatches)
+                    // Clear any existing IOG Auto Overrides. We recalculate them every time.
+                    foreach (var slot in slots.Where(x => x.AutoOverride?.Type == AutoOverrideType.IOGSmartCharge))
+                        slot.AutoOverride = null;
+                
+                    // If we got any slots, process them.
+                    if (dispatches.Any())
                     {
-                        if (!config.IntelligentGoUseFullSlots && dispatch.end <= DateTime.UtcNow)
+                        var iogChargeSlots = new Dictionary<DateTime, PricePlanSlot>();
+                        // Get the lowest rate in the upcoming tariff slots
+                        var lowestRate = slots.Min(x => x.value_inc_vat);
+
+                        foreach (var dispatch in dispatches)
                         {
-                            logger.LogInformation("Unexpected past dispatch - ignoring... ({S} - {E}", dispatch.start,
-                                dispatch.end);
-                            continue;
+                            if (!config.IntelligentGoUseFullSlots && dispatch.end <= DateTime.UtcNow)
+                            {
+                                logger.LogInformation("Unexpected past dispatch - ignoring... ({S} - {E}", dispatch.start,
+                                    dispatch.end);
+                                continue;
+                            }
+
+                            foreach (var slot in slots)
+                            {
+                                if (slot.valid_from < dispatch.end && slot.valid_to > dispatch.start)
+                                {
+                                    if (slot.value_inc_vat == lowestRate)
+                                    {
+                                        logger.LogInformation("Ignored IOG dispatch during cheapest price slot ({T}, {P}p)",
+                                            slot.valid_from, slot.value_inc_vat);
+                                        continue;
+                                    }
+
+                                    iogChargeSlots.TryAdd(slot.valid_from, slot);
+                                }
+                            }
                         }
 
-                        foreach (var slot in slots)
+                        if (iogChargeSlots.Any())
                         {
-                            if (slot.valid_from < dispatch.end && slot.valid_to > dispatch.start)
-                            {
-                                if (slot.value_inc_vat == lowestRate)
-                                {
-                                    logger.LogInformation("Ignored IOG dispatch during cheapest price slot ({T}, {P}p)", slot.valid_from, slot.value_inc_vat);
-                                    continue;
-                                }
+                            // The smart charge price should be the same as the lowest price in the tariff data.
+                            var iogPrice = slots.Min(x => x.value_inc_vat);
 
-                                iogChargeSlots.TryAdd(slot.valid_from, slot);
+                            logger.LogInformation("Applying charge action to {N} slots for IOG Smart-Charge",
+                                iogChargeSlots.Count);
+
+                            foreach (var slot in iogChargeSlots.Values)
+                            {
+                                slot.AutoOverride = new SlotOverride
+                                {
+                                    Action = SlotAction.Charge,
+                                    Explanation = "IOG Smart-Charge active",
+                                    Type = AutoOverrideType.IOGSmartCharge,
+                                    OverrideAmps = config.IntelligentGoAmps,
+                                    OverridePrice = iogPrice
+                                };
                             }
                         }
                     }
-                    
-                    if (iogChargeSlots.Any())
-                    {
-                        // The smart charge price should be the same as the lowest price in the tariff data.
-                        var iogPrice = slots.Min(x => x.value_inc_vat);
-
-                        logger.LogInformation("Applying charge action to {N} slots for IOG Smart-Charge",
-                            iogChargeSlots.Count);
-
-                        foreach (var slot in iogChargeSlots.Values)
-                        {
-                            slot.AutoOverride = new SlotOverride
-                            {
-                                Action = SlotAction.Charge,
-                                Explanation = "IOG Smart-Charge active",
-                                Type = AutoOverrideType.IOGSmartCharge,
-                                OverrideAmps = config.IntelligentGoAmps,
-                                OverridePrice = iogPrice
-                            };
-                        }
-                    }
+                    else
+                        logger.LogInformation("No IOG charge slots returned from Octopus");
                 }
                 else 
-                    logger.LogInformation("No IOG charge slots returned from Octopus");
+                    logger.LogWarning("IOG Dispatch check failed - leaving existing slots unchanged");
             }
             catch (Exception ex)
             {
@@ -1595,7 +1619,7 @@ public class InverterManager : IInverterManagerService, IInverterRefreshService
             return response;
         }
 
-        logger.LogWarning("Attempted to get consumption, but no data was returned");
+        logger.LogWarning("Attempted to get consumption, but no data was returned ({S} => {E})", req.Start, req.End);
         return null;
     }
 
@@ -1628,6 +1652,17 @@ public class InverterManager : IInverterManagerService, IInverterRefreshService
 
         return result;
     }
+
+    // Calculate 9am on the 1st day of the next month.
+    private DateTime GetStartOfNextMonth(int year, int month)
+    {
+        if (month == 12)
+        {
+            year++;
+            month = 0;
+        }
+        return new DateTime(year, month + 1, 1, 09, 00, 00, DateTimeKind.Local);
+    }
     
     private async Task EnrichDataWithVPPEarnings(IEnumerable<OctopusConsumption> consumptionData, CancellationToken token)
     {
@@ -1651,12 +1686,14 @@ public class InverterManager : IInverterManagerService, IInverterRefreshService
         logger.LogInformation("Enriched {N} consumption items of {N2} with VPP earnings", enriched, thirtyMinVPPEarnings.Count);
 
         // Now, find all the months where the minimum topup threshold wasn't reached, and calculate the shortfall
-        var topups = axleEarnings.events
+        var topupGroups = axleEarnings.events
             .GroupBy(x => (x.Start.Date.Year, x.Start.Date.Month))
-            .Select(x => new
+            .ToList();
+
+        var topups = topupGroups.Select(x => new
             {
                 // Add the top-up at 9am on the 1st of the following month
-                TopUpTime = new DateTime(x.Key.Year, x.Key.Month + 1, 1, 09, 00, 00, DateTimeKind.Local),
+                TopUpTime = GetStartOfNextMonth(x.Key.Year, x.Key.Month),
                 Shortfall = minTopupThreshold - x.Sum(m => m.Earnings)
             })
             .Where(x => x.Shortfall > 0 && x.TopUpTime < DateTime.Now)
@@ -1699,6 +1736,7 @@ public class InverterManager : IInverterManagerService, IInverterRefreshService
                 AverageImportPrice = WeightedAverage(x, x => x.ImportConsumption, x => x.ImportCost),
                 AverageExportPrice = WeightedAverage(x, x => x.ExportConsumption, x => x.ExportProfit),
                 AverageStandingCharge = x.Average(x => x.DailyStandingCharge ?? 0),
+                TotalStandingCharge = x.Sum(x => x.DailyStandingCharge / 100M / 48 ?? 0),
                 TotalVPPEarnings = x.Sum(x => x.VPPEarnings ?? 0),
             })
             .OrderByDescending(x => x.StartTime)
