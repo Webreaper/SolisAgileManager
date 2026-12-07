@@ -679,22 +679,22 @@ public class OctopusAPI(IMemoryCache memoryCache, ILogger<OctopusAPI> logger, IU
                             }
                           }
                           """;
-        var response = await CallGraphQL<KrakenFlexDispatchResponse>(apiKey, krakenQuery, new { deviceId = device.id }, true);
+        var data = await CallGraphQL<KrakenFlexDispatchData>(apiKey, krakenQuery, new { deviceId = device.id }, true);
 
         // If we get an error return null, rather than an empty collection
-        if (response == null)
+        if (data == null)
             return null;
         
-        if (response?.data?.flexPlannedDispatches != null && response.data.flexPlannedDispatches.Length != 0)
+        if (data.flexPlannedDispatches.Length != 0)
         {
             // Pick out the ones with smart-charge, they're the ones we care about
-            var smartChargeDispatches = response.data.flexPlannedDispatches
+            var smartChargeDispatches = data.flexPlannedDispatches
                 .Where(x => !string.IsNullOrEmpty(x.type ) && 
                             x.type.Equals("SMART", StringComparison.OrdinalIgnoreCase))
                 .ToArray();
 
             logger.LogInformation("Found {S} IOG Smart-Charge slots (out of a total of {N} planned dispatches)", 
-                smartChargeDispatches.Length, response.data.flexPlannedDispatches.Length);
+                smartChargeDispatches.Length, data.flexPlannedDispatches.Length);
 
             if (smartChargeDispatches.Any())
             {
@@ -726,7 +726,6 @@ public class OctopusAPI(IMemoryCache memoryCache, ILogger<OctopusAPI> logger, IU
 
     public record KrakenFlexDispatch(DateTime start, DateTime end, string type, string energyAddedKwh);
     public record KrakenFlexDispatchData(KrakenFlexDispatch[] flexPlannedDispatches);
-    public record KrakenFlexDispatchResponse(KrakenFlexDispatchData data, IEnumerable<GraphQLError> errors);
     
     private async Task<OctopusAccountDetails?> GetOctopusAccount(string apiKey, string accountNumber)
     {
