@@ -606,6 +606,7 @@ public class OctopusAPI(IMemoryCache memoryCache, ILogger<OctopusAPI> logger, IU
             }
         }
 
+        logger.LogWarning("GraphQL failed on all retries");
         return default;
     }
 
