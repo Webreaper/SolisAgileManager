@@ -50,7 +50,7 @@ public class HistoryEntry
         entry.Price = decimal.Parse(parts[2], CultureInfo.InvariantCulture);
         entry.Action = Enum.Parse<SlotAction>(parts[3], true);
         entry.Type = Enum.Parse<PriceType>(parts[4], true);
-        entry.BatterySOC = int.Parse(parts[5].Replace("%", ""));
+        entry.BatterySOC = decimal.Parse(parts[5].Replace("%", ""), CultureInfo.InvariantCulture);
     }
     
     public static HistoryEntry? TryParse(string logLine)
