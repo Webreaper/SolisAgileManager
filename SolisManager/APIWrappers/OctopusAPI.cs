@@ -580,11 +580,11 @@ public class OctopusAPI(IMemoryCache memoryCache, ILogger<OctopusAPI> logger, IU
                     else
                     {
                         // If we got a response, deserialised it, and there were no errors, then yay!
-                        if (!response.errors.Any() && response.data != null)
+                        if ((response.errors == null || !response.errors.Any()) && response.data != null)
                             return response.data;
                         
                         // Otherwise unpick the errors
-                        var firstError = response?.errors.FirstOrDefault();
+                        var firstError = response?.errors?.FirstOrDefault();
                         if (firstError != null)
                         {
                             logger.LogWarning("GraphQL Error: {Msg} [{Code}]", firstError.message,
@@ -1369,7 +1369,7 @@ private enum MeterType
     public record GraphQLErrorExt(string errorType, string errorCode, string errorDescription);
 
     public record GraphQLError(string message, GraphQLErrorExt extensions);
-    public record KrakenResponse<T>(T data, IEnumerable<GraphQLError> errors);
+    public record KrakenResponse<T>(T data, IEnumerable<GraphQLError>? errors);
     
     public record ConsumptionRecord
     {
