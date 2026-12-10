@@ -653,6 +653,7 @@ public class OctopusAPI(IMemoryCache memoryCache, ILogger<OctopusAPI> logger, IU
         {
             logger.LogInformation("Found EV device ({Name}, Id: {Id})", evDevice.name, evDevice.id);
             memoryCache.Set(cacheKey, evDevice, _deviceCacheOptions);
+            return evDevice;
         }
         else
             logger.LogWarning("No EV device found ({DeviceData})", deviceData);
