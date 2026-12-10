@@ -32,6 +32,7 @@
     </ItemGroup>
 
     <ItemGroup>
+        <PackageReference Include="Microsoft.AspNetCore.App.Internal.Assets" />
         <PackageReference Include="Octokit" />
         <PackageReference Include="Serilog" />
         <PackageReference Include="Serilog.AspNetCore" />

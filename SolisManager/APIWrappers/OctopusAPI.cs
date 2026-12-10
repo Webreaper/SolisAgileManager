@@ -645,19 +645,17 @@ public class OctopusAPI(IMemoryCache memoryCache, ILogger<OctopusAPI> logger, IU
                           }
                           """;
 
-        var deviceData = await CallGraphQL<KrakenAccountDeviceResponse>(apiKey, krakenQuery, new { accountNumber = accountNumber });
+        var deviceData = await CallGraphQL<KrakenDeviceData?>(apiKey, krakenQuery, new { accountNumber = accountNumber });
 
-        if (deviceData?.data?.devices != null)
+        var evDevice = deviceData?.devices.FirstOrDefault(x => x.deviceType == "ELECTRIC_VEHICLES");
+
+        if (evDevice != null)
         {
-            var evDevice = deviceData.data.devices.FirstOrDefault(x => x.deviceType == "ELECTRIC_VEHICLES");
-
-            if (evDevice != null)
-            {
-                logger.LogInformation("Found EV device ({Name}, Id: {Id})", evDevice.name, evDevice.id);
-                memoryCache.Set(cacheKey, evDevice, _deviceCacheOptions);
-            }
-
+            logger.LogInformation("Found EV device ({Name}, Id: {Id})", evDevice.name, evDevice.id);
+            memoryCache.Set(cacheKey, evDevice, _deviceCacheOptions);
         }
+        else
+            logger.LogWarning("No EV device found ({DeviceData})", deviceData);
 
         return null;
     }
@@ -667,7 +665,10 @@ public class OctopusAPI(IMemoryCache memoryCache, ILogger<OctopusAPI> logger, IU
         var device = await GetAccountDeviceDetails(apiKey, accountNumber);
 
         if (device == null)
+        {
+            logger.LogWarning("Unable to retrieve IOG Smart Device for account {AccountNumber}", accountNumber);
             return null;
+        }
         
         var krakenQuery = """
                           query FlexPlannedDispatches($deviceId: String!) {
@@ -679,6 +680,7 @@ public class OctopusAPI(IMemoryCache memoryCache, ILogger<OctopusAPI> logger, IU
                             }
                           }
                           """;
+        
         var data = await CallGraphQL<KrakenFlexDispatchData>(apiKey, krakenQuery, new { deviceId = device.id }, true);
 
         // If we get an error return null, rather than an empty collection
@@ -716,8 +718,6 @@ public class OctopusAPI(IMemoryCache memoryCache, ILogger<OctopusAPI> logger, IU
 
     public record KrakenDevice(string id, string name, string deviceType);
     public record KrakenDeviceData(KrakenDevice[] devices);
-    public record KrakenAccountDeviceResponse (KrakenDeviceData data);
-    
     
     private record KrakenToken(string token);
     private record KrakenResponse(KrakenToken obtainKrakenToken);
