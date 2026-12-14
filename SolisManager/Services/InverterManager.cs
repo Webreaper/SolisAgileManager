@@ -373,9 +373,9 @@ public class InverterManager : IInverterManagerService, IInverterRefreshService
         // Regenerate the plan
         var processedSlots = EvaluateSlotActions(slots.ToArray());
 
-        // If the tariff is IOG, apply any charging when there's smart-charge slots
-        await ApplyIOGDispatches(processedSlots);
-        
+        // Evaluate IOG and boosts
+        await EvaluateIOGAndBoostCharges(processedSlots);
+
         InverterState.Prices = processedSlots;
 
         // Update the state
@@ -1091,29 +1091,38 @@ public class InverterManager : IInverterManagerService, IInverterRefreshService
 
     public async Task EvaluateAutoSlots()
     {
-        if (!InverterState.Prices.Any())
+        await EvaluateIOGAndBoostCharges(InverterState.Prices);
+
+        // And execute
+        await ExecuteSlotChanges(InverterState.Prices);
+    }
+
+    private async Task EvaluateIOGAndBoostCharges(IEnumerable<PricePlanSlot> slots)
+    {
+        if (!slots.Any())
             return;
-        
+
         // Now check for IOG Smart Slots
-        await ApplyIOGDispatches(InverterState.Prices);
+        await ApplyIOGDispatches(slots);
 
         if (InverterState.BatterySOC > 0)
         {
             // Now, if we've got an SOC value, check the SOC and see if there's a
             // boost charge required for the first/current slot
-            var firstSlot = InverterState.Prices.First();
+            var firstSlot = slots.First();
 
             if (InverterState.BatterySOC < config.AlwaysChargeBelowSOC)
             {
                 logger.LogInformation(
                     "Battery SOC is {SoC}%, which is less than low battery threshold ({T}%), so applying a charge override",
                     InverterState.BatterySOC, config.AlwaysChargeBelowSOC);
-                
+
                 firstSlot.AutoOverride = new SlotOverride
                 {
                     Action = SlotAction.Charge,
                     Type = AutoOverrideType.AlwayChargeBelowSOC,
-                    Explanation = $"SOC ({InverterState.BatterySOC}%) less than threshold {config.AlwaysChargeBelowSOC}%",
+                    Explanation =
+                        $"SOC ({InverterState.BatterySOC}%) less than threshold {config.AlwaysChargeBelowSOC}%",
                     OverridePrice = null
                 };
             }
@@ -1133,9 +1142,6 @@ public class InverterManager : IInverterManagerService, IInverterRefreshService
                 };
             }
         }
-        
-        // And execute
-        await ExecuteSlotChanges(InverterState.Prices);
     }
 
     private async Task ApplyAxleEvents(IEnumerable<PricePlanSlot> slots)

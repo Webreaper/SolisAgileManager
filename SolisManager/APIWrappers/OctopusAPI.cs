@@ -897,7 +897,7 @@ private enum MeterType
                     x.Value?.direct_debit_monthly?.code != null &&
                     x.Value.direct_debit_monthly.code == tariffCode);
 
-                if (region.Value != null)
+                if (region.Value != null && region.Value.direct_debit_monthly != null)
                 {
                     tariffStandingCharge = region.Value.direct_debit_monthly.standing_charge_inc_vat;
                     memoryCache.Set(cacheKey, tariffStandingCharge, _productCacheOptions);
