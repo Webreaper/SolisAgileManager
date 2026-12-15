@@ -57,12 +57,18 @@ jobs:
         name: SolisManager-${{ matrix.target }}-1.0.${{ github.run_number }}-dev.zip
         path: ${{github.workspace}}/publish/
         retention-days: 5    
+        
+    - name: Zip the release artifacts
+      run: |
+           pushd ${{github.workspace}}/publish
+           zip -r ${{github.workspace}}/publish/SolisManager-${{matrix.target}}-1.0.${{ github.run_number }}.zip . 
+           popd
 
     - name: Create Release
       if: github.ref == 'refs/heads/main'
       uses: softprops/action-gh-release@v2
       with:
-        files: ${{github.workspace}}/publish/SolisManager-${{matrix.target}}.zip
+        files: ${{github.workspace}}/publish/SolisManager-${{matrix.target}}-1.0.${{ github.run_number }}.zip
         name: Release 1.0.${{ github.run_number }}
         tag_name: 1.0.${{ github.run_number }}
         body: 'To install via docker: `docker pull webreaper/solisagilemanager:1.0.${{ github.run_number }}`'
