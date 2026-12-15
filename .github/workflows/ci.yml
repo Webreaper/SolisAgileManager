@@ -50,18 +50,12 @@ jobs:
     - name: Add Version File
       run: echo 1.0.${{github.run_number}} > ${{github.workspace}}/publish/version.txt
       
-    - name: Zip the release
-      run: |
-           pushd ${{github.workspace}}/publish
-           zip -r ${{github.workspace}}/publish/SolisManager-${{matrix.target}}.zip . 
-           popd
-
     - name: Upload Dev artifacts
       if: github.ref == 'refs/heads/develop'
-      uses: actions/upload-artifact@v4
+      uses: actions/upload-artifact@v7
       with:
         name: SolisManager-${{ matrix.target }}-1.0.${{ github.run_number }}-dev.zip
-        path: ${{github.workspace}}/publish/SolisManager-${{matrix.target}}.zip
+        path: ${{github.workspace}}/publish/
         retention-days: 5    
 
     - name: Create Release
