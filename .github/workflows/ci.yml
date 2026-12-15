@@ -59,6 +59,7 @@ jobs:
         retention-days: 5    
         
     - name: Zip the release artifacts
+      if: github.ref == 'refs/heads/main'
       run: |
            pushd ${{github.workspace}}/publish
            zip -r ${{github.workspace}}/publish/SolisManager-${{matrix.target}}-1.0.${{ github.run_number }}.zip . 
