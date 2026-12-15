@@ -107,11 +107,11 @@ public class AxleApi(SolisManagerConfig config, IUserAgentProvider userAgentProv
                     "Axle API failed - too many requests. Will try again at next scheduled update");
             }
             else
-                logger.LogError("HTTP Exception getting Axle events: {E}", ex);
+                logger.LogError(ex, "HTTP Exception getting Axle events");
         }
         catch (Exception ex)
         {
-            logger.LogError("Exception getting Axle events: {E}", ex);
+            logger.LogError(ex, "Exception getting Axle events");
         }
     }
 

@@ -571,12 +571,30 @@ public class OctopusAPI(IMemoryCache memoryCache, ILogger<OctopusAPI> logger, IU
                     if (logResponse)
                         logger.LogInformation("GraphQL Response: {Response}", responseStr);
 
-                    var response = JsonSerializer.Deserialize<TOutput>(responseStr);
+                    var response = JsonSerializer.Deserialize<KrakenResponse<TOutput>>(responseStr);
 
-                    if (response != null)
-                        return response;
-
-                    LogGraphQLError(responseStr);
+                    if (response == null)
+                    {
+                        logger.LogWarning("GraphQL call failed - unable to deserialize response");
+                    }
+                    else
+                    {
+                        // If we got a response, deserialised it, and there were no errors, then yay!
+                        if ((response.errors == null || !response.errors.Any()) && response.data != null)
+                            return response.data;
+                        
+                        // Otherwise unpick the errors
+                        var firstError = response?.errors?.FirstOrDefault();
+                        if (firstError != null)
+                        {
+                            logger.LogWarning("GraphQL Error: {Msg} [{Code}]", firstError.message,
+                                firstError.extensions.errorCode);
+                        }
+                        else
+                        {
+                            logger.LogWarning("GraphQL call failed - no errors returned");
+                        }
+                    }
                 }
 
                 // Delay before the next call
@@ -588,71 +606,8 @@ public class OctopusAPI(IMemoryCache memoryCache, ILogger<OctopusAPI> logger, IU
             }
         }
 
+        logger.LogWarning("GraphQL failed on all retries");
         return default;
-    }
-
-    private void LogGraphQLError(string responseStr)
-    {
-        var error = JsonSerializer.Deserialize<GraphQLRecord>(responseStr);
-
-        var firstError = error?.errors.FirstOrDefault();
-        if( firstError != null)
-            logger.LogWarning("GraphQL Error: {Msg} [{Code}]",firstError.message, firstError.extensions.errorCode);
-        else
-            logger.LogWarning("GraphQL Error: Unable to deserialize error payload");
-    }
-
-
-    public async Task<KrakenPlannedDispatch[]?> GetIOGSmartChargeTimesDeprecated(string apiKey, string accountNumber)
-    {
-        var krakenQuery = """
-                          query getData($input: String!) {
-                              plannedDispatches(accountNumber: $input) {
-                                  start 
-                                  end
-                                  delta
-                                  meta {
-                                      location
-                                      source
-                                  }
-                              }
-                              completedDispatches(accountNumber: $input) {
-                                  start 
-                                  end
-                                  delta
-                                  meta {
-                                      location
-                                      source
-                                  }
-                              }
-                          }
-                          """;
-
-        var response = await CallGraphQL<KrakenDispatchResponse>(apiKey, krakenQuery, new { accountNumber = accountNumber});
-
-        if (response?.data?.plannedDispatches != null && response.data.plannedDispatches.Length != 0)
-        {
-            // Pick out the ones with smart-charge, they're the ones we care about
-            var smartChargeDispatches = response.data.plannedDispatches
-                .Where(x => !string.IsNullOrEmpty(x.meta?.source ) && 
-                            x.meta.source.Equals("smart-charge", StringComparison.OrdinalIgnoreCase))
-                .ToArray();
-
-            logger.LogInformation("Found {S} IOG Smart-Charge slots (out of a total of {N} planned and {C} completed dispatches)", 
-                smartChargeDispatches.Length, response.data.plannedDispatches.Length, response.data.completedDispatches.Length);
-
-            if (smartChargeDispatches.Any())
-            {
-                var logLines = smartChargeDispatches
-                    .Select( x => $"  Time: {x.start:HH:mm} - {x.end:HH:mm}, Type: {x.meta?.source}, Delta: {x.delta}")
-                    .ToArray();
-                logger.LogInformation("SmartCharge Dispatches:\n{L}", string.Join("\n", logLines) );
-            }
-                
-            return smartChargeDispatches;
-        }
-
-        return [];
     }
 
     private async Task<KrakenDevice?> GetAccountDeviceDetails(string apiKey, string accountNumber)
@@ -690,19 +645,18 @@ public class OctopusAPI(IMemoryCache memoryCache, ILogger<OctopusAPI> logger, IU
                           }
                           """;
 
-        var deviceData = await CallGraphQL<KrakenAccountDeviceResponse>(apiKey, krakenQuery, new { accountNumber = accountNumber });
+        var deviceData = await CallGraphQL<KrakenDeviceData?>(apiKey, krakenQuery, new { accountNumber = accountNumber });
 
-        if (deviceData?.data?.devices != null)
+        var evDevice = deviceData?.devices.FirstOrDefault(x => x.deviceType == "ELECTRIC_VEHICLES");
+
+        if (evDevice != null)
         {
-            var evDevice = deviceData.data.devices.FirstOrDefault(x => x.deviceType == "ELECTRIC_VEHICLES");
-
-            if (evDevice != null)
-            {
-                logger.LogInformation("Found EV device ({Name}, Id: {Id})", evDevice.name, evDevice.id);
-                memoryCache.Set(cacheKey, evDevice, _deviceCacheOptions);
-            }
-
+            logger.LogInformation("Found EV device ({Name}, Id: {Id})", evDevice.name, evDevice.id);
+            memoryCache.Set(cacheKey, evDevice, _deviceCacheOptions);
+            return evDevice;
         }
+        else
+            logger.LogWarning("No EV device found ({DeviceData})", deviceData);
 
         return null;
     }
@@ -712,7 +666,10 @@ public class OctopusAPI(IMemoryCache memoryCache, ILogger<OctopusAPI> logger, IU
         var device = await GetAccountDeviceDetails(apiKey, accountNumber);
 
         if (device == null)
+        {
+            logger.LogWarning("Unable to retrieve IOG Smart Device for account {AccountNumber}", accountNumber);
             return null;
+        }
         
         var krakenQuery = """
                           query FlexPlannedDispatches($deviceId: String!) {
@@ -724,22 +681,23 @@ public class OctopusAPI(IMemoryCache memoryCache, ILogger<OctopusAPI> logger, IU
                             }
                           }
                           """;
-        var response = await CallGraphQL<KrakenFlexDispatchResponse>(apiKey, krakenQuery, new { deviceId = device.id }, true);
+        
+        var data = await CallGraphQL<KrakenFlexDispatchData>(apiKey, krakenQuery, new { deviceId = device.id }, true);
 
         // If we get an error return null, rather than an empty collection
-        if (response == null)
+        if (data == null)
             return null;
         
-        if (response?.data?.flexPlannedDispatches != null && response.data.flexPlannedDispatches.Length != 0)
+        if (data.flexPlannedDispatches.Length != 0)
         {
             // Pick out the ones with smart-charge, they're the ones we care about
-            var smartChargeDispatches = response.data.flexPlannedDispatches
+            var smartChargeDispatches = data.flexPlannedDispatches
                 .Where(x => !string.IsNullOrEmpty(x.type ) && 
                             x.type.Equals("SMART", StringComparison.OrdinalIgnoreCase))
                 .ToArray();
 
             logger.LogInformation("Found {S} IOG Smart-Charge slots (out of a total of {N} planned dispatches)", 
-                smartChargeDispatches.Length, response.data.flexPlannedDispatches.Length);
+                smartChargeDispatches.Length, data.flexPlannedDispatches.Length);
 
             if (smartChargeDispatches.Any())
             {
@@ -758,12 +716,9 @@ public class OctopusAPI(IMemoryCache memoryCache, ILogger<OctopusAPI> logger, IU
     public record KrakenDispatchMeta(string? location, string? source);
     public record KrakenPlannedDispatch(DateTime? start, DateTime? end, string delta, KrakenDispatchMeta? meta);
     public record KrakenDispatchData(KrakenPlannedDispatch[] plannedDispatches, KrakenPlannedDispatch[] completedDispatches);
-    public record KrakenDispatchResponse(KrakenDispatchData data);
 
     public record KrakenDevice(string id, string name, string deviceType);
     public record KrakenDeviceData(KrakenDevice[] devices);
-    public record KrakenAccountDeviceResponse (KrakenDeviceData data);
-    
     
     private record KrakenToken(string token);
     private record KrakenResponse(KrakenToken obtainKrakenToken);
@@ -772,7 +727,6 @@ public class OctopusAPI(IMemoryCache memoryCache, ILogger<OctopusAPI> logger, IU
 
     public record KrakenFlexDispatch(DateTime start, DateTime end, string type, string energyAddedKwh);
     public record KrakenFlexDispatchData(KrakenFlexDispatch[] flexPlannedDispatches);
-    public record KrakenFlexDispatchResponse(KrakenFlexDispatchData data);
     
     private async Task<OctopusAccountDetails?> GetOctopusAccount(string apiKey, string accountNumber)
     {
@@ -943,7 +897,7 @@ private enum MeterType
                     x.Value?.direct_debit_monthly?.code != null &&
                     x.Value.direct_debit_monthly.code == tariffCode);
 
-                if (region.Value != null)
+                if (region.Value != null && region.Value.direct_debit_monthly != null)
                 {
                     tariffStandingCharge = region.Value.direct_debit_monthly.standing_charge_inc_vat;
                     memoryCache.Set(cacheKey, tariffStandingCharge, _productCacheOptions);
@@ -1415,10 +1369,9 @@ private enum MeterType
 
     public record GraphQLErrorExt(string errorType, string errorCode, string errorDescription);
 
-    public record GraphQLError(string message, string path, GraphQLErrorExt extensions);
-
-    public record GraphQLRecord(IEnumerable<GraphQLError> errors);
-
+    public record GraphQLError(string message, GraphQLErrorExt extensions);
+    public record KrakenResponse<T>(T data, IEnumerable<GraphQLError>? errors);
+    
     public record ConsumptionRecord
     {
         public decimal consumption { get; set; }

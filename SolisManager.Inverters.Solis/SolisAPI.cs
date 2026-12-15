@@ -766,7 +766,7 @@ public class SolisAPI : InverterBase<InverterConfigSolis>, IInverter
         }
         else
         {
-            // Wait gradually longer and longer
+            // Wait gradually longer
             int[] backoffRetryDelays = [50, 200, 500, 1000, 5000];
 
             if (await CommandStateIsCorrect(cmdId, newValue))

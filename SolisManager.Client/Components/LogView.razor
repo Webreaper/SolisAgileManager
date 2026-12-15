@@ -86,12 +86,12 @@
         {
             return @<MudExpansionPanel Dense Gutters="false" Icon="@Icons.Material.Filled.KeyboardDoubleArrowDown">
                        <TitleContent>
-                           @entry.logText;
+                           <span class="table-text">@entry.logText;</span>
                        </TitleContent>
                        <ChildContent>
                            @foreach (var line in entry.extraLines)
                            {
-                               <div>@line</div>
+                               <div class="table-text">@line</div>
                            }
                        </ChildContent>
                    </MudExpansionPanel>;

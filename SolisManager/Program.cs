@@ -262,9 +262,12 @@ public class Program
         // to the current slot plan as overrides
         // No point running this at startup because slots may
         // not be available. So wait for the first 5 mins period.
+        // Note that we don't execute on the 0 and 30 minute slots
+        // because at those times we're already implicitly evaluating
+        // the strategy
         app.Services.UseScheduler(s => s
             .Schedule<AutoOverrideScheduler>()
-            .Cron("0,5,10,15,20,25,30,35,40,45,50,55 * * * *"));
+            .Cron("5,10,15,20,25,35,40,45,50,55 * * * *"));
 
         // Recalculate the slot plan every 30 minutes 
         app.Services.UseScheduler(s => s
